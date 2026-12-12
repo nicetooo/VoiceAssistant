@@ -83,11 +83,13 @@ class TranslationOverlay: NSObject {
 
     /// What reads the text aloud. Replaced by a recorder in the self-test.
     var speech: SpeechOutput = SystemSpeech()
-    private var spoken: TranslationService.Spoken?
-    private var isSpeaking = false
+    private var readings: [(button: IconButton, spoken: TranslationService.Spoken, label: String)] = []
+    /// The button whose text is being read now, if any.
+    private weak var speaking: IconButton?
 
     // Exposed for the self-test.
-    private(set) var speakButton: IconButton?
+    private(set) var speakOriginalButton: IconButton?
+    private(set) var speakTranslationButton: IconButton?
     private(set) var copyButton: IconButton?
     private(set) var correctionLabel: NSTextField?
     private(set) var correctButton: IconButton?
@@ -141,8 +143,9 @@ class TranslationOverlay: NSObject {
     // MARK: - Show Result (replaces loading with translation + copy button)
 
     /// - Parameters:
-    ///   - spoken: what the Speak button reads; nil (or a language with no
-    ///     voice on this Mac) leaves the button out.
+    ///   - speakOriginal, speakTranslation: what the two Speak buttons
+    ///     read; nil (or a language with no voice on this Mac) leaves that
+    ///     button out.
     ///   - correction: misspellings found in the original, shown as a line
     ///     of "wrong → right" above the translation.
     ///   - onCorrect: puts the corrected words into the document; with it
@@ -153,7 +156,8 @@ class TranslationOverlay: NSObject {
     ///     something to copy.
     ///   - live: false for the self-test — the panel is built but not shown,
     ///     and nothing outside it is watched.
-    func showResult(_ text: String, spoken: TranslationService.Spoken? = nil,
+    func showResult(_ text: String, speakOriginal: TranslationService.Spoken? = nil,
+                    speakTranslation: TranslationService.Spoken? = nil,
                     correction: TranslationService.Correction? = nil, onCorrect: (() -> Void)? = nil,
                     onNote: (() -> Void)? = nil, failed: Bool = false, live: Bool = true) {
         // If user dismissed while waiting, don't show result
@@ -162,7 +166,11 @@ class TranslationOverlay: NSObject {
             return
         }
         stopSpeaking()
-        self.spoken = spoken.flatMap { speech.canSpeak($0.language) && !$0.text.isEmpty ? $0 : nil }
+        func readable(_ spoken: TranslationService.Spoken?) -> TranslationService.Spoken? {
+            spoken.flatMap { speech.canSpeak($0.language) && !$0.text.isEmpty ? $0 : nil }
+        }
+        let original = readable(speakOriginal), translation = failed ? nil : readable(speakTranslation)
+        readings = []
 
         loadingView?.stopAnimating()
         loadingView = nil
@@ -176,8 +184,9 @@ class TranslationOverlay: NSObject {
         // Wide enough for every button there will be.
         let canCorrect = onCorrect != nil && correction?.changes.isEmpty == false
         // The bottom row: Note on the left, Speak and Copy on the right.
-        let buttons: CGFloat = (failed ? 0 : 1) + (self.spoken == nil ? 0 : 1) + (onNote == nil ? 0 : 1)
-        let minPanelWidth: CGFloat = max(140, padding * 2 + btnWidth * buttons + btnGap * max(buttons - 1, 0))
+        let widths: [CGFloat] = (failed ? [] : [btnWidth]) + [original, translation].compactMap { $0.map { IconButton.width(badge: $0.tag) } }
+            + (onNote == nil ? [] : [btnWidth])
+        let minPanelWidth: CGFloat = max(140, padding * 2 + widths.reduce(0, +) + btnGap * CGFloat(max(widths.count - 1, 0)))
 
         // --- Translated text ---
         let textField = NSTextField(wrappingLabelWithString: text)
@@ -238,10 +247,10 @@ class TranslationOverlay: NSObject {
         // text's edges, so the glyphs line up with it rather than their frames.
         let overhang: CGFloat = 5
 
-        // Bottom right: the translation — Speak, Copy.
+        // Bottom right: Speak the original, Speak the translation, Copy.
         var right = panelWidth - padding + overhang
         func place(_ button: IconButton) {
-            button.frame = NSRect(x: right - btnWidth, y: btnY, width: btnWidth, height: btnHeight)
+            button.frame = NSRect(x: right - button.frame.width, y: btnY, width: button.frame.width, height: btnHeight)
             right = button.frame.minX - btnGap
             container.addSubview(button)
         }
@@ -252,13 +261,17 @@ class TranslationOverlay: NSObject {
             place(copyBtn)
             copyButton = copyBtn
         }
-        speakButton = nil
-        if self.spoken != nil {
-            let speakBtn = IconButton(symbol: TranslationOverlay.speakSymbol, label: L("translation.speak"))
-            speakBtn.onClick = { [weak self] in self?.toggleSpeaking() }
-            place(speakBtn)
-            speakButton = speakBtn
+        // Each says which language it reads; the translation's is nearer Copy.
+        func speakButton(_ spoken: TranslationService.Spoken?, _ label: String) -> IconButton? {
+            guard let spoken else { return nil }
+            let button = IconButton(symbol: TranslationOverlay.speakSymbol, label: label, badge: spoken.tag)
+            button.onClick = { [weak self, weak button] in button.map { self?.toggleSpeaking($0) } }
+            place(button)
+            readings.append((button, spoken, label))
+            return button
         }
+        speakTranslationButton = speakButton(translation, L("translation.speak_translation"))
+        speakOriginalButton = speakButton(original, L("translation.speak_original"))
 
         // End of the misspellings line, level with its first row: Correct.
         correctButton = nil
@@ -366,26 +379,28 @@ class TranslationOverlay: NSObject {
 
     // MARK: - Read aloud
 
-    /// The Speak button: start reading, or stop if it is reading.
-    private func toggleSpeaking() {
-        guard let spoken else { return }
-        if isSpeaking {
-            stopSpeaking()
-            return
-        }
-        isSpeaking = true
-        speakButton?.update(symbol: "stop.fill", label: L("translation.stop"))
-        speech.speak(spoken.text, language: spoken.language) { [weak self] in
-            self?.isSpeaking = false
-            self?.speakButton?.update(symbol: TranslationOverlay.speakSymbol, label: L("translation.speak"))
+    /// A Speak button: start reading its side, or stop if it is the one
+    /// being read. Only one is read at a time.
+    private func toggleSpeaking(_ button: IconButton) {
+        let wasReading = speaking === button
+        stopSpeaking()
+        guard !wasReading, let reading = readings.first(where: { $0.button === button }) else { return }
+        speaking = button
+        button.update(symbol: "stop.fill", label: L("translation.stop"))
+        speech.speak(reading.spoken.text, language: reading.spoken.language) { [weak self, weak button] in
+            guard let self, let button, self.speaking === button else { return }
+            self.speaking = nil
+            button.update(symbol: TranslationOverlay.speakSymbol, label: reading.label)
         }
     }
 
     private func stopSpeaking() {
-        guard isSpeaking else { return }
-        isSpeaking = false
+        guard let button = speaking else { return }
+        speaking = nil
         speech.stop()
-        speakButton?.update(symbol: TranslationOverlay.speakSymbol, label: L("translation.speak"))
+        if let reading = readings.first(where: { $0.button === button }) {
+            button.update(symbol: TranslationOverlay.speakSymbol, label: reading.label)
+        }
     }
 
     // MARK: - Copy
@@ -533,21 +548,37 @@ class IconButton: NSView {
     private(set) var symbol: String
     private(set) var label: String
     private let icon = NSImageView()
+    private let badge: NSTextField?
+    private static let badgeFont = NSFont.systemFont(ofSize: 9.5, weight: .semibold)
+
+    /// The button's width with a few letters before the symbol.
+    static func width(badge: String?) -> CGFloat {
+        guard let badge else { return side }
+        return side + ceil((badge as NSString).size(withAttributes: [.font: badgeFont]).width) + 4
+    }
     private var hovered = false
     private var pressed = false
     var onClick: (() -> Void)?
 
-    init(symbol: String, label: String, tint: NSColor = NSColor(white: 0.78, alpha: 1)) {
+    /// - Parameter badge: a few letters shown before the symbol ("EN").
+    init(symbol: String, label: String, tint: NSColor = NSColor(white: 0.78, alpha: 1), badge: String? = nil) {
         self.symbol = symbol
         self.label = label
-        super.init(frame: NSRect(x: 0, y: 0, width: IconButton.side, height: IconButton.side))
+        self.badge = badge.map { NSTextField(labelWithString: $0) }
+        super.init(frame: NSRect(x: 0, y: 0, width: IconButton.width(badge: badge), height: IconButton.side))
         wantsLayer = true
         layer?.cornerRadius = 6
         icon.contentTintColor = tint
         icon.imageScaling = .scaleNone
-        icon.frame = bounds
-        icon.autoresizingMask = [.width, .height]
+        icon.frame = NSRect(x: bounds.width - IconButton.side, y: 0, width: IconButton.side, height: IconButton.side)
         addSubview(icon)
+        if let text = self.badge {
+            text.font = IconButton.badgeFont
+            text.textColor = tint.withAlphaComponent(0.75)
+            text.sizeToFit()
+            text.frame.origin = NSPoint(x: 5, y: (bounds.height - text.frame.height) / 2)
+            addSubview(text)
+        }
         update(symbol: symbol, label: label)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                                        owner: self, userInfo: nil))

@@ -124,7 +124,8 @@
 
 /* ── Translation overlay ────────────────────────────────── */
 "translation.copy" = "Copy";
-"translation.speak" = "Speak";
+"translation.speak_original" = "Speak the original";
+"translation.speak_translation" = "Speak the translation";
 "translation.correct" = "Fix";
 "translation.note" = "Note";
 "translation.failed" = "Translation failed";

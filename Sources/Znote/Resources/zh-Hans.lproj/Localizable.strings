@@ -121,7 +121,8 @@
 
 /* ── 翻译浮层 ───────────────────────────────────────────── */
 "translation.copy" = "复制";
-"translation.speak" = "朗读";
+"translation.speak_original" = "朗读原文";
+"translation.speak_translation" = "朗读译文";
 "translation.correct" = "纠正";
 "translation.note" = "笔记";
 "translation.failed" = "翻译失败";

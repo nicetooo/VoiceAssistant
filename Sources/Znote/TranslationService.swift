@@ -13,15 +13,23 @@ class TranslationService {
         /// The misspellings Google found in the original, if any.
         var correction: Correction? = nil
 
-        /// What the overlay's Speak button reads for `original`, translated
-        /// into this: always the side that isn't Chinese. Translating into
-        /// Chinese, that is the original — the question is how the foreign
-        /// words are said; translating out of Chinese, it is the result.
-        /// A misspelled original is read as corrected.
-        func spoken(original: String) -> Spoken {
-            targetLang.hasPrefix("zh")
-                ? Spoken(text: correction?.text ?? original, language: sourceLang)
-                : Spoken(text: text, language: targetLang)
+        /// What the overlay's two Speak buttons read for `original`,
+        /// translated into this: the original in its language (as corrected,
+        /// if it was misspelled) and the translation in its own.
+        func readings(original: String) -> (original: Spoken, translation: Spoken) {
+            (Spoken(text: correction?.text ?? original, language: sourceLang), Spoken(text: text, language: targetLang))
+        }
+    }
+
+    /// Text to read aloud, and the language to read it in ("en", "ja", "zh-CN", …).
+    struct Spoken: Equatable {
+        let text: String
+        let language: String
+
+        /// The language as two or three letters beside the button: "EN", "JA", "中".
+        var tag: String {
+            let base = language.split(separator: "-").first.map(String.init) ?? language
+            return base == "zh" ? "中" : base.uppercased()
         }
     }
 
@@ -138,12 +146,6 @@ class TranslationService {
             guard !from.isEmpty, !to.isEmpty, from != to else { return nil }
             return (from, to)
         }
-    }
-
-    /// Text to read aloud, and the language to read it in ("en", "ja", …).
-    struct Spoken: Equatable {
-        let text: String
-        let language: String
     }
 
     /// What to ask the endpoint for.
@@ -341,13 +343,22 @@ class TranslationService {
 
     // MARK: - Language Detection
 
+    /// The recognizer always names a language, sure or not. It is sure of
+    /// real foreign words ("bonjour": French, 0.99) and not at all of short
+    /// English ones — "logic" comes out Romanian (0.35, English 0.33),
+    /// "mesage" Turkish, "test" Danish. That language is shown beside the
+    /// Speak button and picks its voice, so Latin-script text it is unsure
+    /// of is taken to be English.
+    static let sureEnough = 0.8
+
     private static func detectLanguage(_ text: String) -> String {
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
 
-        guard let language = recognizer.dominantLanguage else {
+        guard let (language, probability) = recognizer.languageHypotheses(withMaximum: 1).first else {
             return "en" // Default to English
         }
+        if probability < sureEnough, isLatinScript(text) { return "en" }
 
         switch language {
         case .simplifiedChinese, .traditionalChinese:
@@ -355,6 +366,16 @@ class TranslationService {
         default:
             return language.rawValue
         }
+    }
+
+    /// Whether every letter in `text` is a Latin one (and there is one).
+    private static func isLatinScript(_ text: String) -> Bool {
+        var letters = 0
+        for scalar in text.unicodeScalars where scalar.properties.isAlphabetic {
+            guard scalar.value < 0x0250 || (0x1E00...0x1EFF).contains(scalar.value) else { return false }
+            letters += 1
+        }
+        return letters > 0
     }
 
     // MARK: - Google Translate (free endpoint, no API key)

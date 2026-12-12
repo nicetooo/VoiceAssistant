@@ -100,15 +100,18 @@ extension SelfTest {
                      WhisperService.stylePrompt(selected: selected, translate: translate), want)
         }
 
-        // What the translation overlay's Speak button reads: the side that isn't Chinese.
-        let intoChinese = TranslationService.Result(text: "实时", sourceLang: "en", targetLang: "zh-CN")
-        r.expect("speak: translating into Chinese reads the original", intoChinese.spoken(original: "real-time"),
-                 TranslationService.Spoken(text: "real-time", language: "en"))
-        let fromJapanese = TranslationService.Result(text: "你好", sourceLang: "ja", targetLang: "zh-CN")
-        r.expect("speak: …in the original's language", fromJapanese.spoken(original: "こんにちは").language, "ja")
-        let intoEnglish = TranslationService.Result(text: "real-time", sourceLang: "zh", targetLang: "en")
-        r.expect("speak: translating out of Chinese reads the translation", intoEnglish.spoken(original: "实时"),
-                 TranslationService.Spoken(text: "real-time", language: "en"))
+        // What the translation overlay's two Speak buttons read: each side in its own language.
+        typealias Spoken = TranslationService.Spoken
+        let intoChinese = TranslationService.Result(text: "实时", sourceLang: "en", targetLang: "zh-CN").readings(original: "real-time")
+        r.expect("speak: the original, in its language", intoChinese.original, Spoken(text: "real-time", language: "en"))
+        r.expect("speak: the translation, in its language", intoChinese.translation, Spoken(text: "实时", language: "zh-CN"))
+        let fromJapanese = TranslationService.Result(text: "你好", sourceLang: "ja", targetLang: "zh-CN").readings(original: "こんにちは")
+        r.expect("speak: a Japanese original is read as Japanese", fromJapanese.original.language, "ja")
+        let intoEnglish = TranslationService.Result(text: "real-time", sourceLang: "zh", targetLang: "en").readings(original: "实时")
+        r.expect("speak: out of Chinese, both sides too", [intoEnglish.original, intoEnglish.translation],
+                 [Spoken(text: "实时", language: "zh"), Spoken(text: "real-time", language: "en")])
+        r.expect("speak: language tags beside the buttons",
+                 ["en", "zh-CN", "zh", "ja", "pt-BR"].map { Spoken(text: "x", language: $0).tag }, ["EN", "中", "中", "JA", "PT"])
 
         runHotkeySettings(&r)
         runLiveText(&r)
@@ -501,7 +504,7 @@ extension SelfTest {
 
         let misspelled = TranslationService.Result(text: "收到", sourceLang: "en", targetLang: "zh-CN",
                                                    correction: .init(original: "recieved", corrected: "received"))
-        r.expect("speak: a misspelled original is read as corrected", misspelled.spoken(original: "recieved").text, "received")
+        r.expect("speak: a misspelled original is read as corrected", misspelled.readings(original: "recieved").original.text, "received")
     }
 
     // MARK: - Translation direction
@@ -524,6 +527,12 @@ extension SelfTest {
         r.expect("translation: Chinese with English terms → English",
                  TranslationService.plan(for: "merge 一下 PR"),
                  TranslationService.Plan(source: "zh", target: "en", sourceParam: "auto"))
+        // The language shown beside Speak and used for its voice.
+        let sources = ["logic", "mesage", "test", "config", "merge request", "logic 179/179", "real-time",
+                       "bonjour", "danke", "Bonjour tout le monde", "Guten Morgen, wie geht es dir?", "こんにちは", "逻辑"]
+        r.expect("translation: short English words are English, real foreign ones stay what they are",
+                 sources.map { TranslationService.plan(for: $0).source },
+                 ["en", "en", "en", "en", "en", "en", "en", "fr", "de", "fr", "de", "ja", "zh"])
         r.expect("translation: plain English stays on auto-detect",
                  TranslationService.plan(for: "The meeting starts at three this afternoon.").sourceParam, "auto")
     }

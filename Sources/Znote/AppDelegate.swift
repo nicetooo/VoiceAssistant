@@ -834,7 +834,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 if let result = result {
                     log("Translation: \(result.text)")
-                    self.translationOverlay.showResult(result.text, spoken: result.spoken(original: selectedText),
+                    let readings = result.readings(original: selectedText)
+                    self.translationOverlay.showResult(result.text, speakOriginal: readings.original,
+                                                       speakTranslation: readings.translation,
                                                        correction: result.correction,
                                                        onCorrect: !selectionHasKeyboard() ? nil : { [weak self] in
                         guard let self, let correction = result.correction, selectionHasKeyboard() else {
