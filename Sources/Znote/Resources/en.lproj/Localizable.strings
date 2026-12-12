@@ -124,6 +124,11 @@
 
 /* ── Translation overlay ────────────────────────────────── */
 "translation.copy" = "Copy";
+"translation.speak" = "Speak";
+"translation.correct" = "Fix";
+"translation.note" = "Note";
+"translation.failed" = "Translation failed";
+"translation.stop" = "Stop";
 
 /* Screenshot annotation */
 "button.annotate" = "Annotate";
@@ -140,9 +145,7 @@
 "editor.cancel" = "Discard screenshot";
 "editor.done" = "Done — copy to clipboard";
 
-// Selection menu and notes
-"selection.translate" = "Translate";
-"selection.note" = "Note";
+// Notes
 "note.placeholder" = "Add a note (optional)…";
 "note.hint" = "↵ save   ⇧↵ new line   esc cancel";
 "note.save" = "Save";

@@ -100,10 +100,21 @@ extension SelfTest {
                      WhisperService.stylePrompt(selected: selected, translate: translate), want)
         }
 
+        // What the translation overlay's Speak button reads: the side that isn't Chinese.
+        let intoChinese = TranslationService.Result(text: "实时", sourceLang: "en", targetLang: "zh-CN")
+        r.expect("speak: translating into Chinese reads the original", intoChinese.spoken(original: "real-time"),
+                 TranslationService.Spoken(text: "real-time", language: "en"))
+        let fromJapanese = TranslationService.Result(text: "你好", sourceLang: "ja", targetLang: "zh-CN")
+        r.expect("speak: …in the original's language", fromJapanese.spoken(original: "こんにちは").language, "ja")
+        let intoEnglish = TranslationService.Result(text: "real-time", sourceLang: "zh", targetLang: "en")
+        r.expect("speak: translating out of Chinese reads the translation", intoEnglish.spoken(original: "实时"),
+                 TranslationService.Spoken(text: "real-time", language: "en"))
+
         runHotkeySettings(&r)
         runLiveText(&r)
         runHallucinationFilter(&r)
         runTranslationDirection(&r)
+        runTranslationSpelling(&r)
         runLocalization(&r)
     }
 
@@ -384,6 +395,113 @@ extension SelfTest {
         }
         r.step("hallucination filter: \(cases.count) cases", ok: wrong.isEmpty,
                wrong.isEmpty ? [:] : ["wrong": wrong.joined(separator: " | ")])
+    }
+
+    // MARK: - Spelling found while translating
+
+    /// Reading the endpoint's answer and reducing Google's corrected text to
+    /// the words that changed. Canned answers — no network.
+    private static func runTranslationSpelling(_ r: inout Report) {
+        typealias Change = TranslationService.Correction.Change
+        func changes(_ original: String, _ corrected: String) -> [Change]? {
+            TranslationService.Correction(original: original, corrected: corrected)?.changes
+        }
+        r.expect("spelling: three misspelled words", changes("I recieved the mesage yestarday", "I received the message yesterday"),
+                 [Change(from: "recieved", to: "received"), Change(from: "mesage", to: "message"),
+                  Change(from: "yestarday", to: "yesterday")])
+        r.expect("spelling: punctuation around the word is left out",
+                 changes("Thanks, (definately) wierd.", "Thanks, (definitely) weird."),
+                 [Change(from: "definately", to: "definitely"), Change(from: "wierd", to: "weird")])
+        r.expect("spelling: one word becoming two", changes("thanks alot for it", "thanks a lot for it"),
+                 [Change(from: "alot", to: "a lot")])
+        r.expect("spelling: neighbouring words are still one change each", changes("teh qiuck fox", "the quick fox"),
+                 [Change(from: "teh", to: "the"), Change(from: "qiuck", to: "quick")])
+        r.expect("spelling: neighbours of different length stay together", changes("alot ofthem left", "a lot of them left"),
+                 [Change(from: "alot ofthem", to: "a lot of them")])
+        r.expect("spelling: Chinese goes character by character", changes("我门明天在见", "我们明天再见"),
+                 [Change(from: "门", to: "们"), Change(from: "在", to: "再")])
+        r.expect("spelling: same text → nothing", changes("All good here", "All good here") == nil, true)
+        r.expect("spelling: only spacing differs → nothing", changes("All  good here", "All good here") == nil, true)
+        r.expect("spelling: a word only added → nothing", changes("go the shop", "go to the shop") == nil, true)
+
+        r.expect("spelling: what goes back keeps the original's line breaks and spacing",
+                 TranslationService.Correction(original: "  Dear all,\n\nI recieved  the mesage.\n\tThanks", corrected: "Dear all, I received the message. Thanks")?.replacement,
+                 "  Dear all,\n\nI received  the message.\n\tThanks")
+        r.expect("spelling: …and touches nothing but those words",
+                 TranslationService.Correction(original: "thanks alot (realy) for it", corrected: "thanks a lot (really) for it")?.replacement,
+                 "thanks a lot (really) for it")
+
+        // Google fixes three words per answer: asked again until it has no more.
+        let wrong = [("Teh", "The"), ("acommodation", "accommodation"), ("definately", "definitely"), ("seperate", "separate"),
+                     ("untill", "until"), ("recieved", "received"), ("wierd", "weird"), ("mesage", "message")]
+        func threeAtATime(_ limit: Int = .max) -> (asked: () -> Int, ask: (String) -> (text: String, correction: TranslationService.Correction?)?) {
+            var asked = 0
+            return ({ asked }, { text in
+                asked += 1
+                guard asked <= limit else { return nil }
+                var fixed = 0
+                var corrected = text
+                for (from, to) in wrong where fixed < 3 && corrected.contains(from) {
+                    corrected = corrected.replacingOccurrences(of: from, with: to)
+                    fixed += 1
+                }
+                // Like Google's, the corrected text is all on one line.
+                corrected = corrected.replacingOccurrences(of: "\n", with: " ")
+                return ("译文 \(asked)", TranslationService.Correction(original: text, corrected: corrected))
+            })
+        }
+        let eight = "Teh acommodation was definately seperate\nuntill we recieved a wierd mesage"
+        var fake = threeAtATime()
+        var all = TranslationService.correctingAll(eight, ask: fake.ask)
+        r.step("spelling: asked again until nothing more is corrected",
+               ok: all?.correction?.changes.count == 8 && fake.asked() == 3 && all?.text == "译文 3"
+                && all?.correction?.replacement == "The accommodation was definitely separate\nuntil we received a weird message",
+               ["asked": "\(fake.asked())", "changes": "\(all?.correction?.changes.count ?? 0)"])
+        fake = threeAtATime()
+        all = TranslationService.correctingAll("I recieved a wierd note", ask: fake.ask)
+        r.step("spelling: fewer than three corrections → not asked again", ok: all?.correction?.changes.count == 2 && fake.asked() == 1)
+        fake = threeAtATime()
+        all = TranslationService.correctingAll("All good here", ask: fake.ask)
+        r.step("spelling: nothing misspelled → one request, no correction", ok: all?.correction == nil && fake.asked() == 1 && all?.text == "译文 1")
+        fake = threeAtATime(1)
+        all = TranslationService.correctingAll(eight, ask: fake.ask)
+        r.step("spelling: a failed second request keeps the first answer", ok: all?.text == "译文 1" && all?.correction?.changes.count == 3)
+        fake = threeAtATime(0)
+        r.step("spelling: a failed first request is a failed translation", ok: TranslationService.correctingAll(eight, ask: fake.ask) == nil)
+        let endless = TranslationService.correctingAll("a a a a a a a a a a a a a a a a a a a a", ask: { text in
+            // Corrects three more words every time, for ever.
+            var left = 3
+            let words = text.components(separatedBy: " ").map { word -> String in
+                guard left > 0, word == "a" else { return word }
+                left -= 1
+                return "b"
+            }
+            return ("译文", TranslationService.Correction(original: text, corrected: words.joined(separator: " ")))
+        })
+        r.expect("spelling: asked four times at most", endless?.correction?.changes.count, 12)
+
+        func parse(_ json: String, _ original: String) -> (text: String, correction: TranslationService.Correction?)? {
+            TranslationService.parse(response: Data(json.utf8), original: original)
+        }
+        let corrected = parse("""
+            [[["我昨天收到消息","I received the message yesterday",null,null,3]],null,"en",null,null,null,1,\
+            ["I <b><i>received</i></b> the <b><i>message</i></b> yesterday","I received the message yesterday",[1],null,null,true],[["en"]]]
+            """, "I recieved the mesage yesterday")
+        r.step("spelling: read from the endpoint's answer",
+               ok: corrected?.text == "我昨天收到消息" && corrected?.correction?.text == "I received the message yesterday"
+                && corrected?.correction?.changes.count == 2)
+        let clean = parse(#"[[["你好","Hello",null,null,10]],null,"en",null,null,null,1,[],[["en"]]]"#, "Hello")
+        r.step("spelling: no correction in the answer", ok: clean?.text == "你好" && clean?.correction == nil)
+        let short = parse(#"[[["你好","Hello"]],null,"en"]"#, "Hello")
+        r.step("spelling: an answer without that item still translates", ok: short?.text == "你好" && short?.correction == nil)
+        let odd = parse(#"[[["你好","Helo"]],null,"en",null,null,null,1,{"new":"shape"}]"#, "Helo")
+        r.step("spelling: an unexpected shape there still translates", ok: odd?.text == "你好" && odd?.correction == nil)
+        let two = parse(#"[[["第一句。","One. "],["第二句。","Two."]],null,"en"]"#, "One. Two.")
+        r.expect("spelling: sentences are still joined", two?.text, "第一句。第二句。")
+
+        let misspelled = TranslationService.Result(text: "收到", sourceLang: "en", targetLang: "zh-CN",
+                                                   correction: .init(original: "recieved", corrected: "received"))
+        r.expect("speak: a misspelled original is read as corrected", misspelled.spoken(original: "recieved").text, "received")
     }
 
     // MARK: - Translation direction

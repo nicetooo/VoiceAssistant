@@ -11,11 +11,191 @@ extension SelfTest {
         _ = NSApplication.shared
         runNoteLinks(&r)
         runNoteSources(&r)
-        runSelectionMenu(request, &r)
         runNotePanel(request, &r)
         runNotesInHistory(request, &r)
         writeLinkSamples(request, &r)
         runProcessingWave(request, &r)
+        runTranslationSpeech(request, &r)
+    }
+
+    /// Stands in for the speech synthesizer: notes what it was asked to read. No sound.
+    private final class SpeechRecorder: SpeechOutput {
+        var voices: Set<String> = ["en"]
+        var said: [(String, String)] = []
+        var stops = 0
+        var finish: (() -> Void)?
+
+        func canSpeak(_ language: String) -> Bool { voices.contains(language) }
+        func speak(_ text: String, language: String, finished: @escaping () -> Void) {
+            said.append((text, language))
+            finish = finished
+        }
+        func stop() { stops += 1; finish = nil }
+    }
+
+    /// The translation overlay's Speak button, clicked for real, with the
+    /// reading itself replaced by a recorder.
+    private static func runTranslationSpeech(_ request: Request, _ r: inout Report) {
+        let overlay = TranslationOverlay()
+        let speech = SpeechRecorder()
+        overlay.speech = speech
+        let spoken = TranslationService.Spoken(text: "Text fragments let a link point at a piece of text.", language: "en")
+
+        overlay.showResult("文本片段可以让链接指向一段文字。", spoken: spoken, live: false)
+        guard let window = overlay.window, let content = window.contentView else {
+            r.step("translation: overlay built", ok: false)
+            return
+        }
+        window.setFrameOrigin(offscreen)
+        window.orderFront(nil)
+        let speak = overlay.speakButton, copy = overlay.copyButton
+        r.step("translation: there is a Speak button beside Copy, both inside the panel",
+               ok: speak != nil && copy != nil && content.bounds.contains(speak!.frame) && content.bounds.contains(copy!.frame)
+                && !speak!.frame.intersects(copy!.frame))
+        if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("translation-overlay.png")) }
+
+        click(speak)
+        r.step("translation: Speak reads the foreign-language side, in its language",
+               ok: speech.said.count == 1 && speech.said.first?.0 == spoken.text && speech.said.first?.1 == "en")
+        r.step("translation: while it reads, the button is Stop", ok: speak?.symbol == "stop.fill" && speak?.toolTip == L("translation.stop"))
+        click(speak)
+        r.step("translation: clicking it again stops", ok: speech.stops == 1 && speech.said.count == 1
+                && speak?.symbol == TranslationOverlay.speakSymbol)
+        r.step("translation: every button says what it does (tooltip)",
+               ok: speak?.toolTip == L("translation.speak") && copy?.toolTip == L("translation.copy"))
+        click(speak)
+        speech.finish?()                         // it read to the end by itself
+        click(speak)
+        r.expect("translation: after it has finished, Speak reads again", speech.said.count, 3)
+        overlay.hide()
+        r.expect("translation: closing the overlay stops the reading", speech.stops, 2)
+
+        // A short result still has room for both buttons.
+        overlay.showResult("好", spoken: TranslationService.Spoken(text: "OK", language: "en"), live: false)
+        let narrow = overlay.window?.contentView
+        r.step("translation: a one-word result is still wide enough for both buttons",
+               ok: narrow != nil && overlay.speakButton.map { narrow!.bounds.contains($0.frame) && $0.frame.minX >= 8 } == true)
+        // No voice for the language: no button.
+        overlay.showResult("你好", spoken: TranslationService.Spoken(text: "Saluton", language: "eo"), live: false)
+        r.step("translation: no Speak button when this Mac has no voice for the language", ok: overlay.speakButton == nil)
+        overlay.showResult("你好", live: false)
+        r.step("translation: no Speak button when there is nothing to read", ok: overlay.speakButton == nil)
+        overlay.hide()
+
+        // Misspellings in the original: a line of "wrong → right" above the translation.
+        var corrected = 0
+        let correction = TranslationService.Correction(original: "I recieved the mesage yestarday",
+                                                       corrected: "I received the message yesterday")
+        overlay.showResult("我昨天收到消息", spoken: TranslationService.Spoken(text: "I received the message yesterday", language: "en"),
+                           correction: correction, onCorrect: { corrected += 1 }, live: false)
+        if let content = overlay.window?.contentView, let line = overlay.correctionLabel {
+            overlay.window?.setFrameOrigin(offscreen)
+            overlay.window?.orderFront(nil)
+            let below = content.subviews.filter { $0 !== line && $0 !== overlay.correctButton }
+            r.step("translation: misspellings are listed above the translation, inside the panel",
+                   ok: content.bounds.contains(line.frame) && below.allSatisfy { !$0.frame.intersects(line.frame) && $0.frame.maxY <= line.frame.minY }
+                    && line.stringValue.contains("recieved") && line.stringValue.contains("received")
+                    && line.stringValue.contains("yesterday"), ["line": line.stringValue])
+            if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("translation-spelling.png")) }
+        } else {
+            r.step("translation: misspellings are listed above the translation, inside the panel", ok: false)
+        }
+        // The Correct button: beside the other two, puts the words back, closes the overlay.
+        if let content = overlay.window?.contentView, let correct = overlay.correctButton,
+           let speak = overlay.speakButton, let copy = overlay.copyButton {
+            let line = overlay.correctionLabel?.frame ?? .zero
+            r.step("translation: the Correct button is at the end of the misspellings line, Speak and Copy bottom right",
+                   ok: content.bounds.contains(correct.frame) && correct.frame.minX >= line.maxX
+                    && correct.frame.midY < line.maxY && correct.frame.midY > line.maxY - 16
+                    && correct.frame.minY > speak.frame.maxY && speak.frame.maxX <= copy.frame.minX
+                    && copy.frame.maxX > content.bounds.maxX - 16 && abs(correct.frame.maxX - copy.frame.maxX) < 0.5,
+                   ["line": "\(line)", "correct": "\(correct.frame)"])
+            click(correct)
+            r.step("translation: Correct replaces once and closes the overlay", ok: corrected == 1 && !overlay.isShowing)
+        } else {
+            r.step("translation: the Correct button is at the end of the misspellings line, Speak and Copy bottom right", ok: false)
+        }
+        // A short translation with all three buttons.
+        overlay.showResult("收到", spoken: TranslationService.Spoken(text: "received", language: "en"),
+                           correction: TranslationService.Correction(original: "recieved", corrected: "received"),
+                           onCorrect: { corrected += 1 }, live: false)
+        r.step("translation: a one-word result still has the Correct button clear of its line",
+               ok: overlay.window?.contentView.map { v in
+                   overlay.correctButton.map { v.bounds.contains($0.frame) && $0.frame.minX >= (overlay.correctionLabel?.frame.maxX ?? .infinity) } == true
+               } == true)
+        // A key pressed in the other app: the selection may be gone.
+        overlay.selectionMayBeGone()
+        r.step("translation: after typing in the other app there is no Correct button",
+               ok: overlay.correctButton == nil && overlay.window?.contentView?.subviews.contains { ($0 as? IconButton) != nil && $0 !== overlay.speakButton && $0 !== overlay.copyButton } == false)
+        overlay.showResult("收到", correction: TranslationService.Correction(original: "recieved", corrected: "received"), live: false)
+        r.step("translation: no Correct button when there is nowhere to put it", ok: overlay.correctButton == nil)
+
+        // The Note button: the way to the note panel, leftmost of the four.
+        var notes = 0
+        overlay.showResult("我昨天收到消息", spoken: TranslationService.Spoken(text: "I received the message yesterday", language: "en"),
+                           correction: correction, onCorrect: { corrected += 1 },
+                           onNote: { notes += overlay.isShowing ? 100 : 1 }, live: false)
+        if let content = overlay.window?.contentView, let note = overlay.noteButton, let correct = overlay.correctButton,
+           let speak = overlay.speakButton, let copy = overlay.copyButton {
+            overlay.window?.setFrameOrigin(offscreen)
+            overlay.window?.orderFront(nil)
+            r.step("translation: Note bottom left, Speak and Copy bottom right, Correct up by the misspellings",
+                   ok: content.bounds.contains(note.frame) && note.frame.minX >= 8 && note.frame.minX < 20
+                    && note.frame.minY == copy.frame.minY && note.frame.maxX < speak.frame.minX
+                    && speak.frame.maxX <= copy.frame.minX && content.bounds.contains(copy.frame)
+                    && correct.frame.minY > copy.frame.maxY, ["width": "\(content.bounds.width)"])
+            if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("translation-buttons.png")) }
+            click(note)
+            r.step("translation: Note closes the overlay, then opens the note", ok: notes == 1 && !overlay.isShowing)
+        } else {
+            r.step("translation: Note bottom left, Speak and Copy bottom right, Correct up by the misspellings", ok: false)
+        }
+        overlay.showResult("好", onNote: { notes += 1 }, live: false)
+        r.step("translation: a one-word result has room for Note and Copy",
+               ok: overlay.window?.contentView.map { v in
+                   [overlay.noteButton, overlay.copyButton].allSatisfy { $0.map { v.bounds.contains($0.frame) } == true }
+                    && overlay.noteButton!.frame.maxX <= overlay.copyButton!.frame.minX } == true)
+        // No translation (no network): still a way to the note, nothing to copy.
+        overlay.showResult(L("translation.failed"), onNote: { notes += 1 }, failed: true, live: false)
+        if let content = overlay.window?.contentView {
+            overlay.window?.setFrameOrigin(offscreen)
+            overlay.window?.orderFront(nil)
+            r.step("translation: when it fails there is Note and no Copy",
+                   ok: overlay.copyButton == nil && overlay.speakButton == nil
+                    && overlay.noteButton.map { content.bounds.contains($0.frame) } == true)
+            if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("translation-failed.png")) }
+            click(overlay.noteButton)
+            r.expect("translation: …and Note works there too", notes, 2)
+        }
+        overlay.showResult("你好", live: false)
+        r.step("translation: no Note button without a note to open", ok: overlay.noteButton == nil)
+
+        // Many of them in a long selection: the line wraps and stops at six.
+        let many = TranslationService.Correction(
+            original: "Teh acommodation was definately seperate, untill we recieved a wierd mesage about tommorow's goverment occurence",
+            corrected: "The accommodation was definitely separate, until we received a weird message about tomorrow's government occurrence")
+        overlay.showResult("住宿肯定是分开的，直到我们收到一条关于明天政府事件的奇怪消息", correction: many, live: false)
+        if let content = overlay.window?.contentView, let line = overlay.correctionLabel {
+            overlay.window?.setFrameOrigin(offscreen)
+            overlay.window?.orderFront(nil)
+            r.step("translation: a long list of misspellings wraps inside the panel and ends in …",
+                   ok: content.bounds.contains(line.frame) && line.stringValue.hasSuffix("…") && !line.stringValue.contains("government")
+                    && line.frame.height > 20, ["changes": "\(many?.changes.count ?? 0)"])
+            if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("translation-spelling-many.png")) }
+        } else {
+            r.step("translation: a long list of misspellings wraps inside the panel and ends in …", ok: false)
+        }
+        overlay.showResult("你好", live: false)
+        r.step("translation: no such line when nothing is misspelled", ok: overlay.correctionLabel == nil)
+        overlay.hide()
+
+        // The real voices on this Mac (looked up, never played).
+        for language in ["en", "ja", "zh-CN"] {
+            let voice = SystemSpeech.voice(for: language)
+            r.step("translation: system voice for \(language) (informational)", ok: true,
+                   ["voice": voice.map { "\($0.name) · \($0.language) · quality \($0.quality.rawValue)" } ?? "none"])
+        }
+        r.step("translation: this Mac has an English voice", ok: SystemSpeech().canSpeak("en"))
     }
 
     /// The recording overlay's bars while a recording is being transcribed:
@@ -239,7 +419,7 @@ extension SelfTest {
         let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = NSSize(width: 200, height: 44)
         func origin(_ x: CGFloat, _ y: CGFloat) -> String {
-            "\(SelectionMenu.origin(nearPointer: NSPoint(x: x, y: y), size: size, screen: screen))"
+            "\(NoteInputPanel.origin(nearPointer: NSPoint(x: x, y: y), size: size, screen: screen))"
         }
         r.expect("placement: below and right of the pointer", origin(500, 500), "\(NSPoint(x: 512, y: 444))")
         r.expect("placement: above when there's no room below", origin(500, 30), "\(NSPoint(x: 512, y: 42))")
@@ -247,7 +427,7 @@ extension SelfTest {
         r.expect("placement: kept on screen at the top-left corner", origin(-50, 2000), "\(NSPoint(x: 8, y: 848))")
     }
 
-    // MARK: - The Translate / Note menu
+    // MARK: - Driving views
 
     /// A picture of a view that is in a window, as AppKit itself draws it —
     /// layer backgrounds, flipped text views and tinted symbols included.
@@ -265,49 +445,6 @@ extension SelfTest {
         let middle = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
         mouse(.leftMouseDown, in: view, at: middle)
         mouse(.leftMouseUp, in: view, at: middle)
-    }
-
-    private static func runSelectionMenu(_ request: Request, _ r: inout Report) {
-        let menu = SelectionMenu()
-        var chosen: [SelectionMenu.Choice] = []
-        var dismissed = 0
-        func open() {
-            menu.show(near: offscreen, live: false, onChoose: { chosen.append($0) }, onDismiss: { dismissed += 1 })
-            menu.window?.orderFront(nil)
-        }
-
-        open()
-        guard let window = menu.window, let content = window.contentView,
-              let translate = menu.translateButton, let note = menu.noteButton, let close = menu.closeButton else {
-            r.step("menu: built", ok: false)
-            return
-        }
-        let onAnyScreen = NSScreen.screens.contains { $0.frame.intersects(window.frame) }
-        r.step("menu: ordered in, off every display", ok: window.isVisible && !onAnyScreen, ["frame": "\(window.frame)"])
-        r.step("menu: Translate · Note · ✕ side by side, inside the panel",
-               ok: translate.frame.maxX <= note.frame.minX && note.frame.maxX <= close.frame.minX
-                && content.bounds.contains(translate.frame) && content.bounds.contains(close.frame),
-               ["width": "\(content.bounds.width)"])
-        r.step("menu: never takes the keyboard", ok: !window.canBecomeKey)
-        if let data = snapshot(content) { try? data.write(to: request.dir.appendingPathComponent("selection-menu.png")) }
-
-        click(translate)
-        r.step("menu: clicking Translate chooses it and closes the menu", ok: chosen == [.translate] && !menu.isShowing)
-
-        open()
-        click(menu.noteButton)
-        r.step("menu: clicking Note chooses it", ok: chosen == [.translate, .note] && !menu.isShowing)
-
-        open()
-        click(menu.closeButton)
-        r.step("menu: ✕ closes without choosing", ok: chosen.count == 2 && dismissed == 1 && !menu.isShowing)
-
-        open()
-        menu.chooseDefault()
-        r.step("menu: a second tap of the hotkey means Translate", ok: chosen.last == .translate && chosen.count == 3)
-
-        menu.chooseDefault()
-        r.step("menu: nothing happens once it's gone", ok: chosen.count == 3 && dismissed == 1)
     }
 
     // MARK: - The note panel
@@ -435,9 +572,9 @@ extension SelfTest {
         click(panel.content?.subviews.compactMap { $0 as? PickerButton }.last)       // then ✕
         r.step("note panel: clicking ✕ cancels", ok: cancelled == 2 && !panel.isShowing && saved.count == 3)
 
-        let written = ["selection-menu.png", "note-panel-empty.png", "note-panel.png"].filter {
+        let written = ["note-panel-empty.png", "note-panel.png"].filter {
             FileManager.default.fileExists(atPath: request.dir.appendingPathComponent($0).path)
         }
-        r.step("renders written for review", ok: written.count == 3, ["files": written.joined(separator: ", ")])
+        r.step("renders written for review", ok: written.count == 2, ["files": written.joined(separator: ", ")])
     }
 }

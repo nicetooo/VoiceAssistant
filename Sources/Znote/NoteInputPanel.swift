@@ -24,6 +24,23 @@ final class NoteInputPanel: LiveTextSink {
 
     var isShowing: Bool { panel != nil }
 
+    /// Just right of and below the pointer; above it when there's no room
+    /// below; always fully inside `screen`.
+    static func origin(nearPointer pointer: NSPoint, size: NSSize, screen: NSRect) -> NSPoint {
+        let gap: CGFloat = 12, margin: CGFloat = 8
+        var y = pointer.y - size.height - gap
+        if y < screen.minY + margin { y = pointer.y + gap }
+        y = min(max(y, screen.minY + margin), screen.maxY - margin - size.height)
+        let x = min(max(pointer.x + gap, screen.minX + margin), screen.maxX - margin - size.width)
+        return NSPoint(x: x, y: y)
+    }
+
+    /// The usable area of the screen `pointer` is on.
+    static func screenArea(containing pointer: NSPoint) -> NSRect {
+        let screen = NSScreen.screens.first { NSMouseInRect(pointer, $0.frame, false) } ?? NSScreen.main
+        return screen?.visibleFrame ?? NSRect(origin: pointer, size: .zero)
+    }
+
     /// - Parameter live: false for the self-test — the panel is created at
     ///   `pointer` exactly and not ordered in.
     func show(text: String, source: SelectionSource?, near pointer: NSPoint, live: Bool = true,
@@ -35,7 +52,7 @@ final class NoteInputPanel: LiveTextSink {
         let content = buildContent(text: text, source: source)
         let size = content.frame.size
         let origin = live
-            ? SelectionMenu.origin(nearPointer: pointer, size: size, screen: SelectionMenu.screenArea(containing: pointer))
+            ? NoteInputPanel.origin(nearPointer: pointer, size: size, screen: NoteInputPanel.screenArea(containing: pointer))
             : pointer
 
         let p = NotePanel(contentRect: NSRect(origin: origin, size: size),

@@ -187,7 +187,7 @@ private final class PickerPanel: NSPanel {
 
 /// Dark-themed button with SF Symbol + optional text label. `accent: true`
 /// fills with the app's blue; `destructive: true` tints the icon red.
-/// Shared by the capture picker, the selection menu and the note panel.
+/// Shared by the capture picker and the note panel.
 final class PickerButton: NSView {
     private let symbol: String
     private var title: String?

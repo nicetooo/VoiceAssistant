@@ -11,7 +11,7 @@ Native macOS menu bar app for voice-to-text, voice → English translation, scre
 | **Hold Right ⌘** | Push-to-talk → transcribes speech → text appears at the cursor as you speak, corrected on release |
 | **Tap Right ⌘** | Toggle History window |
 | **Hold Right ⌥** | Push-to-talk → translates speech to English → pastes |
-| **Tap Right ⌥** | Selection menu: **Translate** the selected text, or write a **Note** about it (tap again = Translate) |
+| **Tap Right ⌥** | **Translate** the selected text; the **Note** button on the result writes a note about it |
 | **Double-tap Right ⌥** | Region capture → pick 📷 Capture, ✏️ Annotate or 🎥 Record |
 
 All hotkeys are rebindable in Settings — pick side, modifier, and gesture per action.
@@ -113,7 +113,6 @@ Sources/
     ├── RecordingOverlay.swift     # Waveform animation panel (+ "→ English" hint)
     ├── TranslationOverlay.swift   # Translation result panel
     ├── SelectionSource.swift      # Where a selection was made (app, window, page/document)
-    ├── SelectionMenu.swift        # Translate / Note menu
     ├── NoteInputPanel.swift       # Note input
     ├── TextFragment.swift         # Scroll-to-text links, going back to a source
     ├── RegionSelector.swift       # Multi-display region selector (dim + crosshair + W×H label)

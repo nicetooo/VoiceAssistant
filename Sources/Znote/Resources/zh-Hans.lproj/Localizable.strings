@@ -121,6 +121,11 @@
 
 /* ── 翻译浮层 ───────────────────────────────────────────── */
 "translation.copy" = "复制";
+"translation.speak" = "朗读";
+"translation.correct" = "纠正";
+"translation.note" = "笔记";
+"translation.failed" = "翻译失败";
+"translation.stop" = "停止";
 
 /* Screenshot annotation */
 "button.annotate" = "标注";
@@ -137,9 +142,7 @@
 "editor.cancel" = "放弃截图";
 "editor.done" = "完成并复制";
 
-// Selection menu and notes
-"selection.translate" = "翻译";
-"selection.note" = "笔记";
+// Notes
 "note.placeholder" = "写点什么…（可以留空）";
 "note.hint" = "↵ 保存   ⇧↵ 换行   esc 取消";
 "note.save" = "保存";

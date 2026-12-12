@@ -10,6 +10,140 @@ class TranslationService {
         let text: String
         let sourceLang: String
         let targetLang: String
+        /// The misspellings Google found in the original, if any.
+        var correction: Correction? = nil
+
+        /// What the overlay's Speak button reads for `original`, translated
+        /// into this: always the side that isn't Chinese. Translating into
+        /// Chinese, that is the original — the question is how the foreign
+        /// words are said; translating out of Chinese, it is the result.
+        /// A misspelled original is read as corrected.
+        func spoken(original: String) -> Spoken {
+            targetLang.hasPrefix("zh")
+                ? Spoken(text: correction?.text ?? original, language: sourceLang)
+                : Spoken(text: text, language: targetLang)
+        }
+    }
+
+    /// Google's spelling correction of the text it was asked to translate,
+    /// reduced to the words that changed ("recieved" → "received").
+    struct Correction: Equatable {
+        struct Change: Equatable {
+            let from: String
+            let to: String
+        }
+
+        /// The whole original, corrected, as Google wrote it.
+        let text: String
+        let changes: [Change]
+        /// The original with only those words exchanged — its line breaks,
+        /// indentation and spacing as they were. What goes back into the
+        /// document.
+        let replacement: String
+
+        /// Nil when the two don't differ by whole words on both sides — there
+        /// is nothing to point at then.
+        init?(original: String, corrected: String) {
+            let a = Correction.tokens(original), b = Correction.tokens(corrected)
+            // Words the two share, in order (longest common subsequence),
+            // after setting aside what they start and end with in common.
+            var head = 0
+            while head < a.count, head < b.count, a[head] == b[head] { head += 1 }
+            var tail = 0
+            while tail < a.count - head, tail < b.count - head, a[a.count - 1 - tail] == b[b.count - 1 - tail] { tail += 1 }
+            let n = a.count - head - tail, m = b.count - head - tail
+            guard n > 0, m > 0, n * m <= 1_000_000 else { return nil }
+
+            var table = [Int](repeating: 0, count: (n + 1) * (m + 1))
+            for i in stride(from: n - 1, through: 0, by: -1) {
+                for j in stride(from: m - 1, through: 0, by: -1) {
+                    table[i * (m + 1) + j] = a[head + i] == b[head + j]
+                        ? table[(i + 1) * (m + 1) + j + 1] + 1
+                        : max(table[(i + 1) * (m + 1) + j], table[i * (m + 1) + j + 1])
+                }
+            }
+
+            var changes: [Change] = []
+            var edits: [(Range<String.Index>, String)] = []
+            func add(_ from: Substring, _ to: Substring) {
+                guard let (from, to) = Correction.trimmed(from, to) else { return }
+                changes.append(Change(from: String(from), to: String(to)))
+                edits.append((from.startIndex..<from.endIndex, String(to)))
+            }
+            var i = 0, j = 0, fromStart = 0, toStart = 0
+            func close(_ i: Int, _ j: Int) {
+                // A word only added or only dropped has no counterpart to show.
+                guard i > fromStart, j > toStart else { return }
+                if i - fromStart == j - toStart {
+                    // Misspelled words side by side: one change per word.
+                    for k in 0..<(i - fromStart) {
+                        add(a[head + fromStart + k], b[head + toStart + k])
+                    }
+                } else {
+                    let from = original[a[head + fromStart].startIndex..<a[head + i - 1].endIndex]
+                    let to = corrected[b[head + toStart].startIndex..<b[head + j - 1].endIndex]
+                    add(from, to)
+                }
+            }
+            while i < n || j < m {
+                if i < n, j < m, a[head + i] == b[head + j] {
+                    close(i, j)
+                    i += 1; j += 1
+                    fromStart = i; toStart = j
+                } else if j == m || (i < n && table[(i + 1) * (m + 1) + j] >= table[i * (m + 1) + j + 1]) {
+                    i += 1
+                } else {
+                    j += 1
+                }
+            }
+            close(n, m)
+
+            guard !changes.isEmpty else { return nil }
+            self.text = corrected
+            self.changes = changes
+            var replacement = original
+            for (range, to) in edits.reversed() { replacement.replaceSubrange(range, with: to) }
+            self.replacement = replacement
+        }
+
+        /// Words between spaces; a Chinese, Japanese or Korean character is a
+        /// word by itself.
+        private static func tokens(_ s: String) -> [Substring] {
+            var out: [Substring] = []
+            var start: String.Index?
+            for i in s.indices {
+                let c = s[i]
+                let alone = c.unicodeScalars.contains {
+                    switch $0.value {
+                    case 0x2E80...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0x20000...0x2EBEF: return true
+                    default: return false
+                    }
+                }
+                if c.isWhitespace || alone {
+                    if let from = start { out.append(s[from..<i]); start = nil }
+                    if alone { out.append(s[i..<s.index(after: i)]) }
+                } else if start == nil {
+                    start = i
+                }
+            }
+            if let from = start { out.append(s[from...]) }
+            return out
+        }
+
+        /// "mesage," → "message," is about the word, not the comma.
+        private static func trimmed(_ from: Substring, _ to: Substring) -> (Substring, Substring)? {
+            var from = from, to = to
+            while let x = from.last, let y = to.last, x == y, x.isPunctuation { from.removeLast(); to.removeLast() }
+            while let x = from.first, let y = to.first, x == y, x.isPunctuation { from.removeFirst(); to.removeFirst() }
+            guard !from.isEmpty, !to.isEmpty, from != to else { return nil }
+            return (from, to)
+        }
+    }
+
+    /// Text to read aloud, and the language to read it in ("en", "ja", …).
+    struct Spoken: Equatable {
+        let text: String
+        let language: String
     }
 
     /// What to ask the endpoint for.
@@ -33,10 +167,37 @@ class TranslationService {
         let plan = TranslationService.plan(for: text)
         log("Translation: \(plan.source) → \(plan.target) (sl=\(plan.sourceParam))")
 
-        if let translated = googleTranslate(text, from: plan.sourceParam, to: plan.target) {
-            return Result(text: translated, sourceLang: plan.source, targetLang: plan.target)
+        guard let answer = TranslationService.correctingAll(text, ask: {
+            self.googleTranslate($0, from: plan.sourceParam, to: plan.target)
+        }) else { return nil }
+        if let correction = answer.correction {
+            log("Translation: spelling \(correction.changes.map { "\($0.from) → \($0.to)" }.joined(separator: ", "))")
         }
-        return nil
+        return Result(text: answer.text, sourceLang: plan.source, targetLang: plan.target, correction: answer.correction)
+    }
+
+    /// Google corrects three words per answer and no more (measured: a
+    /// sentence with eleven misspellings came back with three fixed, asked
+    /// again with those fixed, three more). So an answer that corrected that
+    /// many is asked again with them fixed, a few times at most; an answer
+    /// that corrected fewer has said all it has to say. The translation is
+    /// the last answer's; the correction is everything, against the original.
+    static let correctionsPerAnswer = 3
+    static let correctionRounds = 4
+
+    static func correctingAll(_ text: String, ask: (String) -> (text: String, correction: Correction?)?)
+        -> (text: String, correction: Correction?)? {
+        guard var answer = ask(text) else { return nil }
+        var corrected = text
+        var rounds = 1
+        while let correction = answer.correction {
+            corrected = correction.replacement
+            guard correction.changes.count >= correctionsPerAnswer, rounds < correctionRounds,
+                  let next = ask(corrected) else { break }
+            answer = next
+            rounds += 1
+        }
+        return (answer.text, corrected == text ? nil : Correction(original: text, corrected: corrected))
     }
 
     // MARK: - Direction
@@ -204,16 +365,43 @@ class TranslationService {
     private static let queryValueAllowed = CharacterSet(
         charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
-    private func googleTranslate(_ text: String, from sourceParam: String, to targetLang: String) -> String? {
+    /// Reads the endpoint's answer: the translation, and — asked for with
+    /// `dt=qca` — the original as Google would have spelled it.
+    ///
+    ///     [[["译文","original",…],…], null, "en", …, ["I <b><i>received</i></b> it","I received it",…], …]
+    ///
+    /// The eighth item is null when Google has no correction. This is not a
+    /// documented API: anything unexpected there means no correction, never
+    /// a failed translation.
+    static func parse(response data: Data, original: String) -> (text: String, correction: Correction?)? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              let sentences = json.first as? [Any] else { return nil }
+        var translated = ""
+        for sentence in sentences {
+            if let parts = sentence as? [Any], let text = parts.first as? String {
+                translated += text
+            }
+        }
+        guard !translated.isEmpty else { return nil }
+
+        var correction: Correction?
+        if json.count > 7, let spelling = json[7] as? [Any], spelling.count > 1,
+           let corrected = spelling[1] as? String, !corrected.isEmpty {
+            correction = Correction(original: original, corrected: corrected)
+        }
+        return (translated, correction)
+    }
+
+    private func googleTranslate(_ text: String, from sourceParam: String, to targetLang: String) -> (text: String, correction: Correction?)? {
         guard let encoded = text.addingPercentEncoding(withAllowedCharacters: TranslationService.queryValueAllowed),
-              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=\(sourceParam)&tl=\(targetLang)&dt=t&q=\(encoded)")
+              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=\(sourceParam)&tl=\(targetLang)&dt=t&dt=qca&q=\(encoded)")
         else { return nil }
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
 
         let semaphore = DispatchSemaphore(value: 0)
-        var result: String?
+        var result: (text: String, correction: Correction?)?
 
         let task = URLSession.shared.dataTask(with: request) { data, _, error in
             defer { semaphore.signal() }
@@ -222,20 +410,7 @@ class TranslationService {
                 return
             }
 
-            // Response format: [[["translated text","original text",...],...],...]]
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
-               let sentences = json.first as? [Any] {
-                var translated = ""
-                for sentence in sentences {
-                    if let parts = sentence as? [Any],
-                       let text = parts.first as? String {
-                        translated += text
-                    }
-                }
-                if !translated.isEmpty {
-                    result = translated
-                }
-            }
+            result = TranslationService.parse(response: data, original: text)
         }
 
         task.resume()

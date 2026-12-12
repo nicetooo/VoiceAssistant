@@ -128,5 +128,20 @@ extension SelfTest {
 
             Thread.sleep(forTimeInterval: 0.3)   // be gentle with the free endpoint
         }
+
+        // Spelling: the same request also says which words were misspelled.
+        let long = service.translateWithInfo(
+            "Teh acommodation was definately seperate, untill we recieved a wierd mesage about tommorow's goverment occurence")
+        r.step("spelling: more than three misspellings are all asked about",
+               ok: (long?.correction?.changes.count ?? 0) > TranslationService.correctionsPerAnswer,
+               ["changes": long?.correction?.changes.map { "\($0.from) → \($0.to)" }.joined(separator: ", ") ?? "",
+                "left": long?.correction?.replacement ?? ""])
+        Thread.sleep(forTimeInterval: 0.3)
+        let misspelled = service.translateWithInfo("I recieved the mesage yestarday")
+        let found = misspelled?.correction?.changes.map { "\($0.from) → \($0.to)" } ?? []
+        r.step("spelling: misspelled words come back with the translation",
+               ok: found.contains("recieved → received") && found.contains("mesage → message")
+                && misspelled?.text.contains("收到") == true,
+               ["text": misspelled?.text ?? "", "changes": found.joined(separator: ", ")])
     }
 }

@@ -34,7 +34,7 @@ Each scenario launches the real binary in self-test mode (`ZNOTE_SELFTEST` + `ZN
 | `hotkeys` | `KeyMonitor` gesture state machine, fed synthetic `CGEvent`s (no event tap); Znote's own keys during a hold are ignored |
 | `clipboard` | `SystemIntegration`: borrowing the clipboard for ⌘C / ⌘V and restoring every item and type, on a private pasteboard with a fake front app; live dictation's backspace + paste edits against that fake app |
 | `editor` | Screenshot annotation (every tool, pixel-checked), undo/redo, export, toolbar + hover-preview placement. Writes `canvas.png` / `toolbar.png` / … to the scenario dir — **look at them** after UI changes |
-| `notes` | Selection notes: scroll-to-text links, source labels, the way back, the Translate / Note menu and the note panel (clicked and typed into through `NSWindow.sendEvent`), round trip through the store. Writes `selection-menu.png` / `note-panel.png` — **look at them** after UI changes |
+| `notes` | Selection notes: scroll-to-text links, source labels, the way back, the translation overlay (its Note / Correct / Speak / Copy buttons, clicked through `NSWindow.sendEvent`) and the note panel (clicked and typed into the same way), round trip through the store. Writes `translation-buttons.png` / `translation-spelling.png` / `note-panel.png` — **look at them** after UI changes |
 | `voice` | `say`-synthesized WAVs through real `WhisperService` (needs the model cached); three of them also played back in real time through the live-dictation loop (the report has the timeline of what was written when) |
 | `translate` | `TranslationService` end to end |
 
@@ -47,7 +47,7 @@ Each scenario launches the real binary in self-test mode (`ZNOTE_SELFTEST` + `ZN
 - Don't edit `selftest/run.sh` while a run is in progress — bash reads it as it goes.
 - `./selftest/context.sh` is a diagnostic, not part of the default set: it starts the app through LaunchServices (so it has Znote's real Accessibility grant) and asks the running browsers and apps for their window title / document / page address. The report records only the shape of each answer, never a title or address. Run it after touching `SelectionSource.swift`. `PANEL=1` (the real note panel on screen, taking the keyboard, with real key presses) and `OPEN=1` (opens a tab in Chrome) **take focus away from whoever is using the Mac — never run them as an agent; they are for the user to run by hand**. They are also flaky when something else is competing for focus.
 - `ZNOTE_LINK_SAMPLES=<json of {page,text}> ./selftest/run.sh notes` writes the links Znote would open to `build/selftest/notes/links.json`, for checking against a real browser.
-- Not covered: mic capture, real key presses through the event tap, ⌘C/⌘V simulation, live dictation's keys arriving in a real app while the hotkey is physically held, real `screencapture`/recording, real pointer interaction with any UI (the selection menu appearing at the real pointer included).
+- Not covered: mic capture, real key presses through the event tap, ⌘C/⌘V simulation, live dictation's keys arriving in a real app while the hotkey is physically held, real `screencapture`/recording, real pointer interaction with any UI (the translation overlay appearing at the real pointer included).
 
 ### Manual build (when not using sign.sh)
 ```bash
@@ -100,7 +100,7 @@ xcrun notarytool store-credentials "Znote-notary" \
 |---------|--------|
 | Right ⌘ hold (>0.3s) | Push-to-talk recording |
 | Right ⌘ tap (<0.3s) | Toggle History window |
-| Right ⌥ tap | Selection menu: Translate / Note (has 0.3s delay for double-tap detection). Tap again while the menu is up = Translate |
+| Right ⌥ tap | Translate the selection (has 0.3s delay for double-tap detection); the overlay's Note button writes a note about it. Tap again while the overlay is up = close it |
 | Right ⌥ double-tap | Drag a region → Capture (↵) / Annotate (E) / Record (R) |
 
 Key codes: Right ⌘ = keyCode 54, Right ⌥ = keyCode 61. Device flags: NX_DEVICERCMDKEYMASK = 0x10, NX_DEVICERALTKEYMASK = 0x40.
@@ -127,17 +127,22 @@ Key codes: Right ⌘ = keyCode 54, Right ⌥ = keyCode 61. Device flags: NX_DEVI
 
 ## Translation
 - Show result in **floating overlay** (NOT paste in-place). User reads it or clicks Copy.
+- The overlay's buttons are icons without titles (`IconButton`), each beside what it acts on: Correct at the end of the misspellings line, Note bottom left, Speak and Copy bottom right; each one's tooltip says what it does. Speak turns into a stop square while reading, Copy into a check mark.
+- The overlay's Speak button reads the side that isn't Chinese (`TranslationService.Result.spoken`): the original when translating into Chinese, the translation otherwise. System voices only (`SystemSpeech`, `AVSpeechSynthesizer`, on-device); no voice for the language → no button. In the self-test speech is a recorder — tests make no sound.
 - Google Translate free endpoint. Direction comes from `TranslationService.plan(for:)`: Chinese → English, everything else → Chinese.
+- **Spelling**: the same request asks for `dt=qca`, and the eighth item of the answer is the original as Google would have spelled it (null when it has nothing to say). `TranslationService.Correction` compares that with the selection word by word and keeps the pairs that differ; the overlay lists them above the translation ("recieved → received", six at most) and Speak reads the corrected original. Undocumented field: anything unexpected there means no line, never a failed translation. History keeps the selection as it was.
+- **Three words per answer**: Google corrects three misspellings per request and stops. `TranslationService.correctingAll` asks again with those fixed whenever an answer corrected three or more, four requests at most; fewer than three means it is done (so one or two typos still cost one request). Some words it never corrects however often it is asked.
+- **Correct button**: pastes `Correction.replacement` over the selection (`SystemIntegration.pasteText`) — the original with only the misspelled words exchanged, so line breaks and spacing survive; not Google's corrected sentence. Only if the app the selection was made in is still in front — noted when the hotkey is pressed, not when the translation starts: with History open the front app is Znote and the paste went into its search field; a key pressed there while the overlay is up removes the button (`selectionMayBeGone`). In a read-only place ⌘V does nothing and Znote can't tell beforehand.
 - **Mixed Chinese/English text** is the tricky case. NLLanguageRecognizer misreads it (it mostly sees the Latin letters), so direction is decided from the text's makeup: which language supplies the grammar words, then which script starts and ends it, then bulk. And Google's `sl=auto` calls anything containing Chinese characters Chinese, so an English sentence with Chinese words must be sent with `sl=en` or it comes back untouched.
 - The query text is percent-encoded with a strict allow-list — `.urlQueryAllowed` lets `&` and `+` through and truncates the selection.
-- When changing any of this, run `./selftest/run.sh logic translate` (63 texts).
+- When changing any of this, run `./selftest/run.sh logic notes translate` (63 texts + a misspelled one; `notes` writes `translation-spelling.png`).
 
 ## Selection notes
-- Right ⌥ tap reads the selection **and where it was made** (`SelectionSource`: app, bundle id, window title, page or document URL), then shows `SelectionMenu` beside the pointer. Translate goes on as before; Note opens `NoteInputPanel`. Both are saved to History with the source.
+- Right ⌥ tap reads the selection **and where it was made** (`SelectionSource`: app, bundle id, window title, page or document URL), then translates it straight away — no menu in between. The translation overlay's Note button closes the overlay and opens `NoteInputPanel`; when the translation fails the overlay stays up saying so, with the Note button, so notes don't need the network. Both are saved to History with the source (a note therefore always has a translation record before it).
 - **Where** comes from the Accessibility API, which the app already has: the focused window's `AXTitle` and `AXDocument` (Chrome puts the page URL there; document apps put a `file://` URL), and for Safari the `AXURL` of the `AXWebArea` inside the window. Apple Events (`osascript`, off the main thread) is only the fallback for a known browser that gave neither — that is the one path needing the Automation permission (`NSAppleEventsUsageDescription` + the `automation.apple-events` entitlement).
 - **The way back** (`SourceRestorer`): a web page is reopened in the same browser with a text directive (`#:~:text=…`, built by `TextFragment`) so the browser scrolls to the selection and highlights it; a document is reopened in its app with the selection's first line on the Find pasteboard (⌘G); otherwise the app is brought forward.
 - Text directives match whole words only, and `-` `,` `&` are syntax: `TextFragment` cuts its start/end anchors with the system word breaker and percent-encodes everything but `A-Za-z0-9._~`. An existing `#fragment` is kept (`#route:~:text=…`).
-- The menu never takes the keyboard (the selection in the other app would lose focus). The note panel must — it is a `.nonactivatingPanel` that becomes key, so Znote is still not activated (`NSApp.isActive` reads true then; look at `NSWorkspace.frontmostApplication` instead). ↵ saves, ⇧↵ breaks the line, esc cancels; while an input method is composing those keys are the input method's. A click outside does not close it.
+- The translation overlay never takes the keyboard (the selection in the other app would lose focus). The note panel must — it is a `.nonactivatingPanel` that becomes key, so Znote is still not activated (`NSApp.isActive` reads true then; look at `NSWorkspace.frontmostApplication` instead). ↵ saves, ⇧↵ breaks the line, esc cancels; while an input method is composing those keys are the input method's. A click outside does not close it.
 - Dictation while the note panel has the keyboard is written straight into the note (`NoteInputPanel.insert`), not pasted.
 - **No main menu → no ⌘V**: ⌘V/⌘C/⌘X/⌘A/⌘Z are key equivalents of an app's Edit menu, not something text fields handle. `EditMenu.install()` gives this menu-bar app an Edit menu that is never shown, so they work in the note panel, the History search field and the screenshot editor's text tool. Don't remove it.
 - When changing any of this, run `./selftest/run.sh notes history`. That the real panel gets the real keyboard can only be seen on screen — leave that to the user.
@@ -177,9 +182,8 @@ Sources/Znote/
 ├── TranslationService.swift # NLLanguageRecognizer + Google Translate
 ├── SystemIntegration.swift # Simulate Cmd+C/V, clipboard save/restore, live edits (backspace + paste)
 ├── RecordingOverlay.swift  # Floating waveform animation panel (two-layer glow)
-├── TranslationOverlay.swift # Loading dots → result + Copy button
+├── TranslationOverlay.swift # Loading dots → result + Note / Correct / Speak / Copy buttons
 ├── SelectionSource.swift   # Where a selection was made: app, window title, page/document URL (AX, Apple Events fallback)
-├── SelectionMenu.swift     # Translate / Note menu beside the pointer
 ├── NoteInputPanel.swift    # Note panel: quoted selection, source line, text input
 ├── TextFragment.swift      # Scroll-to-text links + SourceRestorer (the way back to a source)
 ├── HistoryStore.swift      # SQLite CRUD (voice, translation, screenshot, recording, note)

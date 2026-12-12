@@ -16,7 +16,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var systemIntegration: SystemIntegration!
     private var recordingOverlay: RecordingOverlay!
     private var translationOverlay: TranslationOverlay!
-    private let selectionMenu = SelectionMenu()
     private let noteInput = NoteInputPanel()
     private var settingsController: SettingsWindowController!
     private var historyController: HistoryWindowController!
@@ -45,7 +44,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupServices()
         log("Services ready")
         setupKeyMonitor()
-        log("Ready. Hold Right ⌘ to record, tap Right ⌥ for the selection menu.")
+        log("Ready. Hold Right ⌘ to record, tap Right ⌥ to translate the selection.")
         preloadModel()
     }
 
@@ -763,16 +762,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Selection: translate or note
 
     /// The selection hotkey (Right ⌥ tap by default). Reads the selection and
-    /// where it was made, then offers Translate / Note beside the pointer.
-    /// Tapping again while the menu is up takes the default, Translate.
+    /// where it was made, and translates it. Writing a note about it starts
+    /// from the translation overlay's Note button.
     private func selectionHotkey() {
         DispatchQueue.main.async {
             if self.translationOverlay.isShowing {
                 self.translationOverlay.hide()      // a tap dismisses a translation
-                return
-            }
-            if self.selectionMenu.isShowing {
-                self.selectionMenu.chooseDefault()
                 return
             }
             if self.noteInput.isShowing { return }  // a note is being written
@@ -785,8 +780,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let pending = DispatchGroup()
 
             // Note which app is in front now — before any of our panels show.
+            // (Nil when it is Znote itself: History open, say.)
+            var selectedIn: pid_t?
             if let front = NSWorkspace.shared.frontmostApplication,
                front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                selectedIn = front.processIdentifier
                 pending.enter()
                 SelectionSourceReader.read(front) { source = $0; pending.leave() }
             }
@@ -802,12 +800,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 log("Selected: \(selectedText)")
                 log("Selected in: \(source?.label ?? "unknown")")
-                self.selectionMenu.show(near: pointer, onChoose: { [weak self] choice in
-                    switch choice {
-                    case .translate: self?.translate(selectedText, source: source, near: pointer)
-                    case .note: self?.writeNote(about: selectedText, source: source, near: pointer)
-                    }
-                })
+                self.translate(selectedText, source: source, selectedIn: selectedIn, near: pointer)
             }
         }
     }
@@ -820,24 +813,45 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
     }
 
-    private func translate(_ selectedText: String, source: SelectionSource?, near pointer: NSPoint) {
+    /// - Parameter selectedIn: the app the selection was made in; the
+    ///   Correct button pastes there and nowhere else.
+    private func translate(_ selectedText: String, source: SelectionSource?, selectedIn: pid_t?, near pointer: NSPoint) {
         // Show loading overlay immediately for instant feedback
         translationOverlay.showLoading(near: pointer)
         updateState(.processing)
+        // ⌘V goes to whatever has the keyboard. That is the selection only
+        // while its app is in front — with History open it is Znote.
+        let openNote = { [weak self] in
+            guard let self else { return }
+            self.writeNote(about: selectedText, source: source, near: pointer)
+        }
+        func selectionHasKeyboard() -> Bool {
+            selectedIn != nil && NSWorkspace.shared.frontmostApplication?.processIdentifier == selectedIn
+        }
 
         DispatchQueue.global(qos: .userInitiated).async {
             let result = self.translationService.translateWithInfo(selectedText)
             DispatchQueue.main.async {
                 if let result = result {
                     log("Translation: \(result.text)")
-                    self.translationOverlay.showResult(result.text)
+                    self.translationOverlay.showResult(result.text, spoken: result.spoken(original: selectedText),
+                                                       correction: result.correction,
+                                                       onCorrect: !selectionHasKeyboard() ? nil : { [weak self] in
+                        guard let self, let correction = result.correction, selectionHasKeyboard() else {
+                            log("Correction: the selection's app is no longer in front, nothing replaced.")
+                            return
+                        }
+                        log("Correction: replacing the selection with \(correction.replacement)")
+                        self.systemIntegration.pasteText(correction.replacement)
+                    }, onNote: openNote)
                     HistoryStore.shared.addTranslation(
                         input: selectedText, output: result.text,
                         sourceLang: result.sourceLang, targetLang: result.targetLang, source: source
                     )
                 } else {
+                    // Still a way to the note: without it, no network would mean no notes.
                     log("Translation failed.")
-                    self.translationOverlay.hide()
+                    self.translationOverlay.showResult(L("translation.failed"), onNote: openNote, failed: true)
                 }
                 self.updateState(.ready)
             }

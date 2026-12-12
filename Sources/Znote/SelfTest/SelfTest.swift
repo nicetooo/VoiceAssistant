@@ -14,7 +14,7 @@ import Foundation
 ///   hotkeys   KeyMonitor's gesture state machine, fed synthetic events
 ///   clipboard SystemIntegration's ⌘C / ⌘V clipboard borrowing, on a private pasteboard
 ///   editor    screenshot annotation + History hover preview, rendered off screen
-///   notes     selection menu, note panel, scroll-to-text links, where-it-came-from, note storage
+///   notes     translation overlay, note panel, scroll-to-text links, where-it-came-from, note storage
 ///   voice     seeded WAVs through the real WhisperService
 ///   translate TranslationService against Google (needs network)
 ///   bench     character error rate + speed of one model (a measurement, not a verdict)
